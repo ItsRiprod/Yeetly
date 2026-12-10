@@ -8,6 +8,7 @@ import com.hypixel.hytale.assetstore.AssetPack.PackSource;
 import com.hypixel.hytale.common.plugin.PluginIdentifier;
 import com.hypixel.hytale.common.plugin.PluginManifest;
 import com.hypixel.hytale.common.semver.Semver;
+import com.hypixel.hytale.common.util.java.ManifestUtil;
 import com.hypixel.hytale.logger.HytaleLogger;
 import com.hypixel.hytale.server.core.asset.AssetModule;
 import com.hypixel.hytale.server.core.plugin.PluginManager;
@@ -16,9 +17,13 @@ import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.SimpleFileVisitor;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.function.Supplier;
 
@@ -26,6 +31,7 @@ public final class GeneratedPack {
 
     private static final String NAME_SUFFIX = "_Generated";
     private static final String MANIFEST_FILE = "manifest.json";
+    private static final String STAMP_FILE = "stamp.json";
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create();
 
     private final PluginManifest owner;
@@ -41,8 +47,36 @@ public final class GeneratedPack {
         this.packName = new PluginIdentifier(owner).toString() + NAME_SUFFIX;
     }
 
+    public void clearIfStale() {
+        if (!Files.isDirectory(root) || matches(root.resolve(STAMP_FILE), bytes(stamp()))) return;
+
+        logger.atInfo().log("Regenerating throwable assets for %s on server %s", owner.getVersion(), ManifestUtil.getVersion());
+        var manifestFile = root.resolve(MANIFEST_FILE);
+        try {
+            Files.walkFileTree(root, new SimpleFileVisitor<>() {
+                @Nonnull
+                @Override
+                public FileVisitResult visitFile(@Nonnull Path file, @Nonnull BasicFileAttributes attributes) throws IOException {
+                    if (!file.equals(manifestFile)) Files.delete(file);
+                    return FileVisitResult.CONTINUE;
+                }
+
+                @Nonnull
+                @Override
+                public FileVisitResult postVisitDirectory(@Nonnull Path dir, @Nullable IOException failure) throws IOException {
+                    if (failure != null) throw failure;
+                    if (!dir.equals(root)) Files.delete(dir);
+                    return FileVisitResult.CONTINUE;
+                }
+            });
+            changed = true;
+        } catch (IOException e) {
+            logger.atWarning().withCause(e).log("Failed to clear generated assets in %s", root);
+        }
+    }
+
     public boolean writeJsonIfAbsent(@Nonnull String relativePath, @Nonnull Supplier<JsonElement> content) {
-        return writeBytesIfAbsent(relativePath, () -> GSON.toJson(content.get()).getBytes(StandardCharsets.UTF_8));
+        return writeBytesIfAbsent(relativePath, () -> bytes(content.get()));
     }
 
     public void register() {
@@ -58,7 +92,8 @@ public final class GeneratedPack {
             new ArrayList<>(),
             false
         );
-        writeJsonIfAbsent(MANIFEST_FILE, () -> manifestJson(manifest));
+        writeJson(MANIFEST_FILE, manifestJson(manifest));
+        writeJson(STAMP_FILE, stamp());
 
         var assetModule = AssetModule.get();
         if (assetModule.getAssetPack(packName) != null) {
@@ -74,8 +109,16 @@ public final class GeneratedPack {
         if (Files.exists(target)) return false;
 
         var bytes = content.get();
-        if (bytes == null) return false;
+        return bytes != null && write(target, bytes);
+    }
 
+    private void writeJson(@Nonnull String relativePath, @Nonnull JsonElement content) {
+        var target = root.resolve(relativePath);
+        var bytes = bytes(content);
+        if (!matches(target, bytes)) write(target, bytes);
+    }
+
+    private boolean write(@Nonnull Path target, @Nonnull byte[] bytes) {
         try {
             Files.createDirectories(target.getParent());
             Files.write(target, bytes);
@@ -85,6 +128,27 @@ public final class GeneratedPack {
             logger.atWarning().withCause(e).log("Failed to write generated asset %s", target);
             return false;
         }
+    }
+
+    private static boolean matches(@Nonnull Path target, @Nonnull byte[] bytes) {
+        try {
+            return Files.isRegularFile(target) && Arrays.equals(Files.readAllBytes(target), bytes);
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
+    @Nonnull
+    private JsonElement stamp() {
+        var json = new JsonObject();
+        json.addProperty("Version", owner.getVersion().toString());
+        json.addProperty("ServerVersion", ManifestUtil.getVersion());
+        return json;
+    }
+
+    @Nonnull
+    private static byte[] bytes(@Nonnull JsonElement content) {
+        return GSON.toJson(content).getBytes(StandardCharsets.UTF_8);
     }
 
     @Nonnull

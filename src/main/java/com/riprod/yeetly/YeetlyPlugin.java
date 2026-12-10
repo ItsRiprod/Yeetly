@@ -29,6 +29,7 @@ public final class YeetlyPlugin extends JavaPlugin {
         getEntityStoreRegistry().registerSystem(new ThrownBlockSystem());
 
         var pack = new GeneratedPack(getManifest(), getLogger());
+        pack.clearIfStale();
         getEventRegistry().register(LoadAssetEvent.PRIORITY_LOAD_LATE, LoadAssetEvent.class, event -> {
             new ThrowableBlockGenerator(pack, getLogger()).generate();
             pack.register();
